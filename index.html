@@ -268,47 +268,70 @@ function texCeiling(){
   return t;
 }
 
-function texSmiler(){
-  // glowing grin-and-eyes entity face (billboard)
-  const s=512,c=makeCanvas(s,s),x=c.getContext("2d");
-  x.clearRect(0,0,s,s);
-  // dark body blob
-  const g=x.createRadialGradient(s/2,s/2,s*0.1,s/2,s/2,s*0.5);
-  g.addColorStop(0,"rgba(5,5,8,0.97)");
-  g.addColorStop(1,"rgba(5,5,8,0)");
-  x.fillStyle=g; x.fillRect(0,0,s,s);
-  x.shadowColor="#eaffff"; x.shadowBlur=34;
-  x.strokeStyle="#f4ffff"; x.lineCap="round";
-  // eyes
-  x.lineWidth=13;
-  x.beginPath(); x.arc(s*0.36,s*0.40,s*0.045,0,7); x.stroke();
-  x.beginPath(); x.arc(s*0.64,s*0.40,s*0.045,0,7); x.stroke();
-  // huge grin
-  x.lineWidth=15;
-  x.beginPath(); x.arc(s*0.5,s*0.42,s*0.26,Math.PI*0.15,Math.PI*0.85); x.stroke();
-  // teeth nicks
-  x.lineWidth=4;
-  for(let i=0;i<9;i++){
-    const a=Math.PI*0.18+i*(Math.PI*0.64/8);
-    const cx=s*0.5+Math.cos(a)*s*0.26, cy=s*0.42+Math.sin(a)*s*0.26;
-    x.beginPath(); x.moveTo(cx,cy-9); x.lineTo(cx,cy+9); x.stroke();
-  }
+function texBattery(){
+  // wraps around the battery cylinder: copper top, dark body, label band
+  const w=128,h=128,c=makeCanvas(w,h),x=c.getContext("2d");
+  x.fillStyle="#1c1c1f"; x.fillRect(0,0,w,h);          // body
+  x.fillStyle="#c98a3a"; x.fillRect(0,0,w,h*0.22);     // copper top
+  x.fillStyle="#e8e2d2"; x.fillRect(0,h*0.22,w,4);     // separator ring
+  x.fillStyle="#e3b53a"; x.fillRect(0,h*0.40,w,h*0.34);// yellow label band
+  x.fillStyle="#1c1c1f"; x.font="bold 40px monospace"; x.textAlign="center";
+  for (const cx of [w*0.25,w*0.75]) x.fillText("+",cx,h*0.66);
+  noiseOver(x,w,h,0.03,0);
   const t=new THREE.CanvasTexture(c);
+  t.wrapS=THREE.RepeatWrapping;
   return t;
 }
 
-function drawScareFace(){
+/* ---- animated jumpscare: spindly monster lunging into the camera ---- */
+let scareAnim=null;
+function drawScareFrame(p){ // p: 0..1 lunge progress
   const cv=$("scareface"),x=cv.getContext("2d"),s=512;
-  x.fillStyle="#000"; x.fillRect(0,0,s,s);
-  x.shadowColor="#eaffff"; x.shadowBlur=50;
-  x.strokeStyle="#ffffff"; x.lineCap="round";
-  x.lineWidth=20;
-  x.beginPath(); x.arc(s*0.34,s*0.36,s*0.06,0,7); x.stroke();
-  x.beginPath(); x.arc(s*0.66,s*0.36,s*0.06,0,7); x.stroke();
-  x.lineWidth=24;
-  x.beginPath(); x.arc(s*0.5,s*0.40,s*0.33,Math.PI*0.12,Math.PI*0.88); x.stroke();
+  // murky yellow backdrop
+  const bg=x.createRadialGradient(s/2,s/2,s*0.05,s/2,s/2,s*0.7);
+  bg.addColorStop(0,"#3a3010"); bg.addColorStop(1,"#000");
+  x.fillStyle=bg; x.fillRect(0,0,s,s);
+  const jx=rand(-1,1)*14*(0.3+p), jy=rand(-1,1)*14*(0.3+p);
+  const sc=0.35+p*1.45;
+  x.save();
+  x.translate(s/2+jx, s*0.42+jy);
+  x.scale(sc,sc);
+  x.fillStyle="#0a0805"; x.strokeStyle="#0a0805"; x.lineCap="round";
+  // gangly stilt legs radiating down from the head
+  for(let i=0;i<6;i++){
+    const a=-0.45+i*0.18+rand(-0.03,0.03);
+    const kx=Math.sin(a*Math.PI)*240+rand(-12,12), ky=180+rand(-15,15);
+    const fx=kx*1.5+rand(-18,18), fy=420+rand(-10,10);
+    x.lineWidth=11+rand(-2,2);
+    x.beginPath(); x.moveTo(rand(-8,8),40);
+    x.quadraticCurveTo(kx,ky,fx,fy); x.stroke();
+  }
+  // bulbous head + drooping jaw
+  x.beginPath(); x.ellipse(0,0,95,78,0,0,7); x.fill();
+  x.beginPath(); x.ellipse(0,62,52,46,0,0,7); x.fill();
+  // dull red eyes
+  x.shadowColor="#ff2a1a"; x.shadowBlur=30*(0.5+p);
+  x.fillStyle="#ff3b22";
+  x.beginPath(); x.arc(-34,-12,11,0,7); x.fill();
+  x.beginPath(); x.arc( 34,-12,11,0,7); x.fill();
+  x.shadowBlur=0;
+  x.restore();
+  // hard vignette
+  const v=x.createRadialGradient(s/2,s/2,s*0.25,s/2,s/2,s*0.62);
+  v.addColorStop(0,"rgba(0,0,0,0)"); v.addColorStop(1,"rgba(0,0,0,0.95)");
+  x.fillStyle=v; x.fillRect(0,0,s,s);
 }
-drawScareFace();
+function playScare(dur){
+  const t0=performance.now();
+  cancelAnimationFrame(scareAnim);
+  (function tick(){
+    const p=clamp((performance.now()-t0)/dur,0,1);
+    drawScareFrame(p);
+    scareEl.style.transform="translate("+rand(-1,1)*8*p+"px,"+rand(-1,1)*8*p+"px)";
+    if (p<1) scareAnim=requestAnimationFrame(tick);
+    else scareEl.style.transform="";
+  })();
+}
 
 /* ============================================================
    AUDIO — all Web Audio, no files
@@ -473,17 +496,19 @@ scene.add(flashlight); scene.add(flashTarget);
 flashlight.target = flashTarget;
 
 // shared textures/materials
-const TEX = { wall:texWallpaper(), carpet:texCarpet(), ceil:texCeiling(), smiler:texSmiler() };
+const TEX = { wall:texWallpaper(), carpet:texCarpet(), ceil:texCeiling(), battery:texBattery() };
 const MAT = {
   wall: new THREE.MeshLambertMaterial({map:TEX.wall}),
   floor:new THREE.MeshLambertMaterial({map:TEX.carpet}),
   ceil: new THREE.MeshLambertMaterial({map:TEX.ceil}),
   panel:new THREE.MeshBasicMaterial({color:0xfff7d8}),
-  battery:new THREE.MeshLambertMaterial({color:0x3a87ff, emissive:0x1144aa}),
+  battery:new THREE.MeshLambertMaterial({map:TEX.battery}),
+  batteryTip:new THREE.MeshLambertMaterial({color:0xd8d2c2, emissive:0x444036}),
   keym: new THREE.MeshLambertMaterial({color:0xffd84a, emissive:0x886a00}),
   exitFrame:new THREE.MeshLambertMaterial({color:0x222222}),
   exitGlow:new THREE.MeshBasicMaterial({color:0x66ff88, transparent:true, opacity:0.85}),
-  smiler:new THREE.MeshBasicMaterial({map:TEX.smiler, transparent:true, depthWrite:false}),
+  monster:new THREE.MeshLambertMaterial({color:0x17110a}),
+  redEye:new THREE.MeshBasicMaterial({color:0xc23018}),
   wanderBody:new THREE.MeshLambertMaterial({color:0x121118}),
   eye:new THREE.MeshBasicMaterial({color:0xffffff}),
   safeLamp:new THREE.MeshBasicMaterial({color:0x8aff9a}),
@@ -660,21 +685,34 @@ function buildLevel(idx){
   G.levelGroup.add(door);
   G.exit = {pos:exitPos, mesh:door};
 
-  // keys
-  const keyGeo = new THREE.TorusGeometry(0.16,0.06,8,16);
+  // keys — proper old-fashioned key: ring bow, shaft, two teeth
   for(let i=0;i<L.keys;i++){
     const c = pick(far(n*0.3));
-    const mesh = new THREE.Mesh(keyGeo, MAT.keym);
-    const p = cellCenter(c[0],c[1]); p.y=1.1;
+    const mesh = new THREE.Group();
+    const bow = new THREE.Mesh(new THREE.TorusGeometry(0.085,0.028,8,18), MAT.keym);
+    bow.position.y=0.19;
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022,0.022,0.3,8), MAT.keym);
+    shaft.position.y=-0.04;
+    const tooth1 = new THREE.Mesh(new THREE.BoxGeometry(0.085,0.035,0.035), MAT.keym);
+    tooth1.position.set(0.05,-0.18,0);
+    const tooth2 = tooth1.clone(); tooth2.position.set(0.045,-0.115,0);
+    tooth2.scale.x=0.75;
+    mesh.add(bow,shaft,tooth1,tooth2);
+    mesh.scale.setScalar(1.5);
+    const p = cellCenter(c[0],c[1]); p.y=1.15;
     mesh.position.copy(p);
     G.levelGroup.add(mesh);
     G.pickups.push({type:"key", pos:p, mesh});
   }
-  // batteries
-  const batGeo = new THREE.CylinderGeometry(0.09,0.09,0.3,10);
+  // batteries — labeled cell with copper top and contact nub
   for(let i=0;i<L.batteries;i++){
     const c = pick(far(4));
-    const mesh = new THREE.Mesh(batGeo, MAT.battery);
+    const mesh = new THREE.Group();
+    const cellBody = new THREE.Mesh(new THREE.CylinderGeometry(0.085,0.085,0.3,14), MAT.battery);
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.028,0.028,0.035,10), MAT.batteryTip);
+    tip.position.y=0.165;
+    mesh.add(cellBody,tip);
+    mesh.rotation.z=0.35; // lies at a casual tilt while it floats
     const p = cellCenter(c[0],c[1]); p.y=0.9;
     mesh.position.copy(p);
     G.levelGroup.add(mesh);
@@ -712,15 +750,51 @@ function spawnWanderer(cell){
 }
 
 function spawnChaser(cell, speed){
+  // spindly stilt-walker: bulbous head hanging on long gangly legs
   const grp = new THREE.Group();
-  const bb = new THREE.Mesh(new THREE.PlaneGeometry(2.0,2.0), MAT.smiler);
-  bb.position.y=1.5;
-  grp.add(bb);
+  const body = new THREE.Group();
+  const HUB = 2.35; // height of the leg hub / head
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.34,12,10), MAT.monster);
+  head.scale.set(1,0.82,1.12); head.position.y=HUB+0.18;
+  const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.2,10,8), MAT.monster);
+  jaw.scale.set(0.9,1.25,0.9); jaw.position.set(0,HUB-0.12,0.08);
+  body.add(head,jaw);
+  // dull red eyes, barely visible until your light hits it
+  const eGeo = new THREE.SphereGeometry(0.038,6,6);
+  const e1 = new THREE.Mesh(eGeo, MAT.redEye), e2 = new THREE.Mesh(eGeo, MAT.redEye);
+  e1.position.set(-0.13,HUB+0.2,0.3); e2.position.set(0.13,HUB+0.2,0.3);
+  body.add(e1,e2);
+
+  const legs=[];
+  const nLegs=5;
+  for(let i=0;i<nLegs;i++){
+    const a=(i/nLegs)*Math.PI*2 + rand(-0.25,0.25);
+    const root=new THREE.Object3D();
+    root.position.set(Math.cos(a)*0.18, HUB, Math.sin(a)*0.18);
+    root.rotation.y=-a;
+    const tilt=rand(0.45,0.65);
+    root.rotation.z=-tilt;            // splay outward
+    const upLen=rand(1.2,1.45), loLen=rand(1.25,1.5);
+    const upper=new THREE.Mesh(new THREE.CylinderGeometry(0.025,0.04,upLen,5), MAT.monster);
+    upper.position.y=-upLen/2;
+    root.add(upper);
+    const knee=new THREE.Object3D();
+    knee.position.y=-upLen;
+    knee.rotation.z=tilt-rand(0.05,0.2); // bend back toward vertical
+    const lower=new THREE.Mesh(new THREE.CylinderGeometry(0.018,0.028,loLen,5), MAT.monster);
+    lower.position.y=-loLen/2;
+    knee.add(lower);
+    root.add(knee);
+    body.add(root);
+    legs.push({root, knee, phase:rand(0,Math.PI*2), baseZ:root.rotation.z});
+  }
+  grp.add(body);
   const p = cellCenter(cell[0],cell[1]);
   grp.position.copy(p);
   G.levelGroup.add(grp);
   G.entities.push({
-    kind:"chaser", mesh:grp, bb, pos:grp.position,
+    kind:"chaser", mesh:grp, body, legs, pos:grp.position,
     target:null, speed, baseSpeed:speed, losTimer:0, chasing:false,
   });
 }
@@ -750,7 +824,8 @@ function randomNeighbor(cx,cy){
 function updateEntities(dt){
   let nearest=Infinity;
   for (const e of G.entities){
-    const dPlayer = e.pos.distanceTo(G.pos);
+    // horizontal distance (entity origin is at floor level, camera is at eye height)
+    const dPlayer = Math.hypot(e.pos.x-G.pos.x, e.pos.z-G.pos.z);
     nearest=Math.min(nearest,dPlayer);
 
     if (e.kind==="wanderer"){
@@ -792,10 +867,17 @@ function updateEntities(dt){
           else { dir.normalize(); e.pos.addScaledVector(dir,Math.min(e.speed*0.45*dt,d)); }
         }
       }
-      // billboard faces camera
-      e.bb.lookAt(camera.position.x, e.bb.getWorldPosition(new THREE.Vector3()).y, camera.position.z);
-      // subtle bob
-      e.bb.position.y = 1.5 + Math.sin(G.time*3+e.pos.x)*0.08;
+      // face the player when hunting, otherwise face travel target
+      const face = e.chasing ? G.pos : (e.target||G.pos);
+      e.mesh.lookAt(face.x, e.mesh.position.y, face.z);
+      // twitchy stilt-leg scuttle + body bob (faster when hunting)
+      const rate = e.chasing?13:5, amp = e.chasing?0.3:0.12;
+      for (const leg of e.legs){
+        leg.root.rotation.x = Math.sin(G.time*rate+leg.phase)*amp;
+        leg.root.rotation.z = leg.baseZ + Math.sin(G.time*rate*0.7+leg.phase*1.7)*amp*0.35;
+      }
+      e.body.position.y = Math.sin(G.time*rate*0.9+e.pos.x)*0.07;
+      e.body.rotation.z = Math.sin(G.time*rate*0.5)*0.05;
     }
   }
   return nearest;
@@ -886,6 +968,7 @@ function caught(){
   G.dead=true; G.running=false;
   Snd.scare();
   scareEl.style.display="flex";
+  playScare(950);
   document.exitPointerLock();
   setTimeout(()=>{
     scareEl.style.display="none";

@@ -32,6 +32,7 @@ door** to descend. Survive three levels to escape.
 - **Flashlight battery** drains while on; grab the blue batteries scattered
   around the maze.
 - **Wanderers** (tall dark figures) erode your sanity up close.
-- **Smilers** hunt you on line of sight. If one catches you, you're taken.
+- **Stilt-walkers** — bulbous-headed things on long spindly legs — hunt you
+  on line of sight. If one catches you, you're taken with a jumpscare.
 
 Levels get larger, demand more keys, and spawn more, faster entities.
