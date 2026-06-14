@@ -413,52 +413,65 @@ const Snd = {
 /* ============================================================
    MAZE GENERATION
 ============================================================ */
-function generateMaze(n, roomCount){
-  // grid: 1 = wall, 0 = open
-  const g = Array.from({length:n},()=>new Array(n).fill(1));
+/* ============================================================
+   INFINITE CHUNKED MAZE
+============================================================ */
+const CN   = 16;    // cells per chunk (must be even; rooms live on odd indices 1..CN-3)
+const GW   = 7;     // gateway local index — odd, so backtracker visits it
+const LOAD_R = 2;   // chunks loaded in each direction (5×5 = 25 total)
 
-  // recursive backtracker on odd lattice
-  const stack=[[1,1]]; g[1][1]=0;
-  const dirs=[[2,0],[-2,0],[0,2],[0,-2]];
-  while(stack.length){
-    const [cx,cy]=stack[stack.length-1];
-    const options=[];
-    for (const [dx,dy] of dirs){
-      const nx=cx+dx, ny=cy+dy;
-      if (nx>0&&ny>0&&nx<n-1&&ny<n-1&&g[ny][nx]===1) options.push([dx,dy]);
-    }
-    if (!options.length){ stack.pop(); continue; }
-    const [dx,dy]=pick(options);
-    g[cy+dy/2][cx+dx/2]=0; g[cy+dy][cx+dx]=0;
-    stack.push([cx+dx,cy+dy]);
-  }
-
-  // knock extra holes so it's rooms+loops, not a perfect maze
-  const extra = Math.floor(n*n*0.045);
-  for(let i=0;i<extra;i++){
-    const x=randi(2,n-3), y=randi(2,n-3);
-    if (g[y][x]===1){
-      const open = (g[y][x-1]===0)+(g[y][x+1]===0)+(g[y-1][x]===0)+(g[y+1][x]===0);
-      if (open>=2) g[y][x]=0;
-    }
-  }
-
-  // carve open rooms
-  const rooms=[];
-  for(let i=0;i<roomCount;i++){
-    const rw=randi(3,5), rh=randi(3,5);
-    const rx=randi(1,n-rw-2), ry=randi(1,n-rh-2);
-    for(let y=ry;y<ry+rh;y++) for(let x=rx;x<rx+rw;x++) g[y][x]=0;
-    rooms.push({x:rx,y:ry,w:rw,h:rh});
-  }
-  return {grid:g, rooms};
+// Deterministic hash → seeded xorshift RNG
+function chunkRNG(cx, cy, seed){
+  let h = (seed*1664525+1013904223) ^ (cx*374761393) ^ (cy*668265263);
+  h = Math.imul(h ^ (h>>>16), 0x45d9f3b);
+  h = (Math.imul(h ^ (h>>>16), 0x45d9f3b) ^ (h>>>16)) >>> 0;
+  let s = h || 1;
+  return () => { s ^= s<<13; s ^= s>>>17; s ^= s<<5; return (s>>>0)/4294967296; };
 }
 
-function walkableCells(grid){
+function genChunkGrid(cx, cy, worldSeed){
+  const C = CN, rng = chunkRNG(cx, cy, worldSeed);
+  const g = Array.from({length:C}, ()=>new Array(C).fill(1));
+
+  // Recursive backtracker on odd-indexed cells (room centres)
+  const vis = new Set();
+  function bt(x, y){
+    g[y][x]=0; vis.add(x+','+y);
+    const d=[[2,0],[-2,0],[0,2],[0,-2]].sort(()=>rng()-0.5);
+    for(const [dx,dy] of d){
+      const nx=x+dx, ny=y+dy;
+      if(nx>=1&&ny>=1&&nx<=C-2&&ny<=C-2&&!vis.has(nx+','+ny)){
+        g[y+dy/2][x+dx/2]=0; bt(nx,ny);
+      }
+    }
+  }
+  bt(GW, GW); // GW=7 is odd — perfect centre start
+
+  // Extra loops (~8% interior walls with 2+ open neighbours)
+  for(let i=0; i<Math.floor(C*C*0.08); i++){
+    const x=1+Math.floor(rng()*(C-2)), y=1+Math.floor(rng()*(C-2));
+    if(g[y][x]===1){
+      const op=(g[y][x-1]===0)+(g[y][x+1]===0)+(g[y-1][x]===0)+(g[y+1][x]===0);
+      if(op>=2) g[y][x]=0;
+    }
+  }
+
+  // Force-open gateway cells on all 4 edges so every chunk connects to neighbours
+  // Top edge  (y=0):  adjacent to room (GW,1)  — just open the border cell
+  g[0][GW]=0;
+  // Bottom edge (y=C-1=15): room row ends at y=13, so also open y=14 corridor cell
+  g[C-1][GW]=0; g[C-2][GW]=0;
+  // Left edge  (x=0):  adjacent to room (1,GW)
+  g[GW][0]=0;
+  // Right edge (x=C-1=15): also open x=14
+  g[GW][C-1]=0; g[GW][C-2]=0;
+
+  return g;
+}
+
+function walkableInChunk(grid){
   const out=[];
-  for(let y=0;y<grid.length;y++)
-    for(let x=0;x<grid[0].length;x++)
-      if (grid[y][x]===0) out.push([x,y]);
+  for(let y=0;y<CN;y++) for(let x=0;x<CN;x++) if(grid[y][x]===0) out.push([x,y]);
   return out;
 }
 
@@ -516,13 +529,16 @@ const MAT = {
 ============================================================ */
 const G = {
   running:false, paused:false, dead:false, won:false,
-  levelIdx:0, grid:null, rooms:[], safeCells:new Set(),
+  levelIdx:0, worldSeed:1,
+  chunkMap: new Map(),   // key "cx,cy" -> chunk data
+  safeCells: new Set(),  // world-cell keys "gx,gy" for safe zones
+  exitChunk: null,       // {cx,cy} of exit chunk
   sanity:100, battery:100, flashOn:true,
   keysHave:0, keysNeed:1,
   pos:new THREE.Vector3(), yaw:0, pitch:0, vel:new THREE.Vector3(),
   bobPhase:0, stepDist:0,
   pickups:[], entities:[], exit:null,
-  levelGroup:null,
+  ceilLights:[],
   flicker:1, flickerT:0, flickerBurst:0,
   msgTimer:0, heartCD:0, whisperCD:0,
   time:0,
@@ -563,182 +579,294 @@ document.addEventListener("mousemove",e=>{
 });
 
 /* ============================================================
-   LEVEL BUILD
+   LEVEL / CHUNK SYSTEM
 ============================================================ */
-function solid(cx,cy){
-  const g=G.grid;
-  if (!g || cy<0||cx<0||cy>=g.length||cx>=g[0].length) return true;
-  return g[cy][cx]===1;
+// Infinite-world solid() — looks up the chunk map; unloaded chunk = solid
+function solid(gx,gy){
+  const cx=Math.floor(gx/CN), cy=Math.floor(gy/CN);
+  const chunk=G.chunkMap.get(cx+','+cy);
+  if(!chunk) return true;
+  const lx=((gx%CN)+CN)%CN, ly=((gy%CN)+CN)%CN;
+  return chunk.grid[ly][lx]===1;
 }
-const cellCenter = (cx,cy)=> new THREE.Vector3((cx+0.5)*CS, 0, (cy+0.5)*CS);
-const toCell = p => [Math.floor(p.x/CS), Math.floor(p.z/CS)];
+const cellCenter=(gx,gy)=>new THREE.Vector3((gx+0.5)*CS,0,(gy+0.5)*CS);
+const toCell=p=>[Math.floor(p.x/CS),Math.floor(p.z/CS)];
+const toChunk=p=>[Math.floor(p.x/(CN*CS)),Math.floor(p.z/(CN*CS))];
 
-function farCells(cells, from, minDist){
-  return cells.filter(([x,y])=>{
-    const dx=x-from[0], dy=y-from[1];
-    return Math.hypot(dx,dy)>=minDist;
-  });
+// Build a door/portal mesh (used for the exit)
+function makeExitMesh(){
+  const door=new THREE.Group();
+  const frame=new THREE.Mesh(new THREE.BoxGeometry(1.7,2.6,0.28),MAT.exitFrame);
+  frame.position.y=1.3;
+  const glow=new THREE.Mesh(new THREE.PlaneGeometry(1.3,2.25),MAT.exitGlow);
+  glow.position.set(0,1.22,0.16);
+  const glow2=glow.clone(); glow2.rotation.y=Math.PI; glow2.position.z=-0.16;
+  door.add(frame,glow,glow2);
+  const exl=new THREE.PointLight(0x66ff88,1.4,CS*3.5,1.6);
+  exl.position.y=1.6; door.add(exl);
+  return door;
 }
 
-function buildLevel(idx){
-  // tear down old
-  if (G.levelGroup){ scene.remove(G.levelGroup); G.levelGroup.traverse(o=>{ if(o.geometry&&!o.userData.shared) o.geometry.dispose(); }); }
-  const L = LEVELS[idx];
-  const n = L.size;
-  const {grid,rooms} = generateMaze(n, 3+idx*2);
-  G.grid=grid; G.rooms=rooms;
-  G.levelGroup = new THREE.Group(); scene.add(G.levelGroup);
-  G.pickups=[]; G.entities=[]; G.safeCells=new Set();
+// Build a key mesh
+function makeKeyMesh(){
+  const mesh=new THREE.Group();
+  const bow=new THREE.Mesh(new THREE.TorusGeometry(0.085,0.028,8,18),MAT.keym);
+  bow.position.y=0.19;
+  const shaft=new THREE.Mesh(new THREE.CylinderGeometry(0.022,0.022,0.3,8),MAT.keym);
+  shaft.position.y=-0.04;
+  const t1=new THREE.Mesh(new THREE.BoxGeometry(0.085,0.035,0.035),MAT.keym);
+  t1.position.set(0.05,-0.18,0);
+  const t2=t1.clone(); t2.position.set(0.045,-0.115,0); t2.scale.x=0.75;
+  mesh.add(bow,shaft,t1,t2); mesh.scale.setScalar(1.5);
+  return mesh;
+}
+
+// Build a battery mesh
+function makeBatMesh(){
+  const mesh=new THREE.Group();
+  const body=new THREE.Mesh(new THREE.CylinderGeometry(0.085,0.085,0.3,14),MAT.battery);
+  const tip=new THREE.Mesh(new THREE.CylinderGeometry(0.028,0.028,0.035,10),MAT.batteryTip);
+  tip.position.y=0.165; mesh.add(body,tip); mesh.rotation.z=0.35;
+  return mesh;
+}
+
+// Generate or load a chunk, build its 3D geometry, add to scene
+function loadChunk(cx,cy){
+  const key=cx+','+cy;
+  let chunk=G.chunkMap.get(key);
+
+  // Generate data (seeded) if first encounter
+  if(!chunk){
+    const L=LEVELS[G.levelIdx];
+    const rng=chunkRNG(cx+77777,cy+11111,G.worldSeed);
+    const grid=genChunkGrid(cx,cy,G.worldSeed);
+    const open=walkableInChunk(grid);
+
+    // Decide chunk contents
+    const distOrigin=Math.hypot(cx,cy);
+    const isSafe = distOrigin>1 && rng()<0.12;
+    const items=[];
+    if(open.length>4){
+      // battery
+      if(rng()<0.38){
+        const [lx,ly]=open[Math.floor(rng()*open.length)];
+        items.push({type:'battery',lx,ly,collected:false,mesh:null});
+      }
+      // key — only away from spawn
+      if(distOrigin>3 && rng()<0.18 && G.keysNeed>0){
+        const [lx,ly]=open[Math.floor(rng()*open.length)];
+        items.push({type:'key',lx,ly,collected:false,mesh:null});
+      }
+    }
+    // entity probability scales with distance and level
+    const entChance=clamp(0.25+distOrigin*0.05, 0, 0.7)*L.drain;
+    const ents=[];
+    if(distOrigin>2 && rng()<entChance){
+      const eCell=open[Math.floor(rng()*open.length)];
+      ents.push({kind: rng()<0.4?'chaser':'wanderer', lx:eCell[0], ly:eCell[1]});
+    }
+    chunk={key,cx,cy,grid,open,isSafe,items,ents,group:null,lights:[],entRefs:[]};
+    G.chunkMap.set(key,chunk);
+  }
+
+  if(chunk.group) return; // already has geometry (was previously built)
+
+  // -- build 3D geometry for this chunk --
+  const grp=new THREE.Group(); scene.add(grp);
+  chunk.group=grp;
+  const L=LEVELS[G.levelIdx];
+  const rng2=chunkRNG(cx+33333,cy+44444,G.worldSeed);
+  const ox=cx*CN*CS, oz=cy*CN*CS;  // world origin of this chunk
+
+  // Floor + ceiling planes
+  const planeSize=CN*CS;
+  const flGeo=new THREE.PlaneGeometry(planeSize,planeSize);
+  TEX.carpet.repeat.set(CN*1.5,CN*1.5);
+  const fl=new THREE.Mesh(flGeo,MAT.floor);
+  fl.rotation.x=-Math.PI/2; fl.position.set(ox+planeSize/2,0,oz+planeSize/2);
+  grp.add(fl);
+  TEX.ceil.repeat.set(CN,CN);
+  const ce=new THREE.Mesh(flGeo.clone(),MAT.ceil);
+  ce.rotation.x=Math.PI/2; ce.position.set(ox+planeSize/2,WALL_H,oz+planeSize/2);
+  grp.add(ce);
+
+  // Wall instances — only cells that touch open space
+  const wallList=[];
+  for(let y=0;y<CN;y++) for(let x=0;x<CN;x++){
+    if(chunk.grid[y][x]!==1) continue;
+    let t=false;
+    for(let dy=-1;dy<=1&&!t;dy++) for(let dx=-1;dx<=1&&!t;dx++){
+      const nx=x+dx, ny=y+dy;
+      if(nx>=0&&ny>=0&&nx<CN&&ny<CN&&chunk.grid[ny][nx]===0) t=true;
+    }
+    if(t) wallList.push([x,y]);
+  }
+  if(wallList.length){
+    const boxGeo=new THREE.BoxGeometry(CS,WALL_H,CS);
+    const walls=new THREE.InstancedMesh(boxGeo,MAT.wall,wallList.length);
+    const m4=new THREE.Matrix4();
+    wallList.forEach(([x,y],i)=>{
+      m4.makeTranslation(ox+(x+0.5)*CS, WALL_H/2, oz+(y+0.5)*CS);
+      walls.setMatrixAt(i,m4);
+    });
+    walls.instanceMatrix.needsUpdate=true;
+    grp.add(walls);
+  }
+
+  // Ceiling panel rectangles (visual only, sparse)
+  const panelList=chunk.open.filter(([x,y])=>(x%2===1&&y%2===1)&&rng2()>0.20);
+  if(panelList.length){
+    const pGeo=new THREE.PlaneGeometry(CS*0.42,CS*0.62);
+    const panelMesh=new THREE.InstancedMesh(pGeo,MAT.panel,panelList.length);
+    const pm4=new THREE.Matrix4();
+    panelList.forEach(([x,y],i)=>{
+      pm4.makeRotationX(Math.PI/2);
+      pm4.setPosition(ox+(x+0.5)*CS, WALL_H-0.02, oz+(y+0.5)*CS);
+      panelMesh.setMatrixAt(i,pm4);
+    });
+    panelMesh.instanceMatrix.needsUpdate=true;
+    grp.add(panelMesh);
+  }
+
+  // Ceiling lights: sparse PointLights at up to 3 panel positions
+  const litPanels=panelList.filter(()=>rng2()<0.22).slice(0,3);
+  for(const [x,y] of litPanels){
+    const pl=new THREE.PointLight(0xfff2c4,1.0,CS*3.2,1.8);
+    pl.position.set(ox+(x+0.5)*CS, WALL_H-0.3, oz+(y+0.5)*CS);
+    grp.add(pl); chunk.lights.push(pl); G.ceilLights.push(pl);
+  }
+
+  // Safe room: green glow + mark cells
+  if(chunk.isSafe){
+    const midCell=chunk.open[Math.floor(chunk.open.length/2)];
+    const sx=ox+(midCell[0]+0.5)*CS, sz=oz+(midCell[1]+0.5)*CS;
+    const lamp=new THREE.Mesh(new THREE.SphereGeometry(0.18,10,8),MAT.safeLamp);
+    lamp.position.set(sx,WALL_H-0.45,sz); grp.add(lamp);
+    const gl=new THREE.PointLight(0x6dff8a,1.1,CS*4,1.5);
+    gl.position.set(sx,WALL_H-0.6,sz); grp.add(gl);
+    // mark walkable cells of this chunk as safe
+    for(const [x,y] of chunk.open){
+      G.safeCells.add((cx*CN+x)+','+(cy*CN+y));
+    }
+  }
+
+  // Exit portal — place in the designated exit chunk
+  if(G.exitChunk&&cx===G.exitChunk.cx&&cy===G.exitChunk.cy&&!G.exit){
+    const ec=chunk.open[Math.floor(chunk.open.length/2)];
+    const epos=new THREE.Vector3(ox+(ec[0]+0.5)*CS,0,oz+(ec[1]+0.5)*CS);
+    const door=makeExitMesh(); door.position.copy(epos);
+    grp.add(door); G.exit={pos:epos,mesh:door};
+  }
+
+  // Items
+  for(const it of chunk.items){
+    if(it.collected) continue;
+    const wp=new THREE.Vector3(ox+(it.lx+0.5)*CS,0,oz+(it.ly+0.5)*CS);
+    if(it.type==='key'){
+      const m=makeKeyMesh(); m.position.copy(wp); m.position.y=1.15;
+      grp.add(m); it.mesh=m;
+      G.pickups.push({type:'key',pos:wp.clone().setY(1.15),mesh:m,chunkKey:key,itemRef:it});
+    } else {
+      const m=makeBatMesh(); m.position.copy(wp); m.position.y=0.9;
+      grp.add(m); it.mesh=m;
+      G.pickups.push({type:'battery',pos:wp.clone().setY(0.9),mesh:m,chunkKey:key,itemRef:it});
+    }
+  }
+
+  // Entities
+  for(const ed of chunk.ents){
+    const ec=[cx*CN+ed.lx, cy*CN+ed.ly];
+    if(ed.kind==='wanderer') spawnWanderer(ec, chunk.key);
+    else spawnChaser(ec, LEVELS[G.levelIdx].chaserSpeed, chunk.key);
+  }
+}
+
+function unloadChunk(cx,cy){
+  const key=cx+','+cy;
+  const chunk=G.chunkMap.get(key);
+  if(!chunk||!chunk.group) return;
+
+  // Remove geometry from scene + dispose
+  scene.remove(chunk.group);
+  chunk.group.traverse(o=>{ if(o.geometry) o.geometry.dispose(); });
+  chunk.group=null;
+
+  // Remove lights from global list
+  for(const pl of chunk.lights){
+    const i=G.ceilLights.indexOf(pl); if(i>=0) G.ceilLights.splice(i,1);
+  }
+  chunk.lights=[];
+
+  // Remove pickups from active list
+  G.pickups = G.pickups.filter(p=>p.chunkKey!==key);
+
+  // Remove entities
+  for(const e of G.entities.filter(e=>e.chunkKey===key)){
+    scene.remove(e.mesh);
+    e.mesh.traverse(o=>{ if(o.geometry) o.geometry.dispose(); });
+  }
+  G.entities = G.entities.filter(e=>e.chunkKey!==key);
+
+  // Remove safe cells for this chunk
+  for(const [x,y] of chunk.open){
+    G.safeCells.delete((cx*CN+x)+','+(cy*CN+y));
+  }
+
+  // Exit: if it was in this chunk, remove it
+  if(G.exit && cx===G.exitChunk?.cx && cy===G.exitChunk?.cy){
+    G.exit=null;
+  }
+}
+
+function updateChunks(){
+  const [pcx,pcy]=toChunk(G.pos);
+  const needed=new Set();
+  for(let dy=-LOAD_R;dy<=LOAD_R;dy++)
+    for(let dx=-LOAD_R;dx<=LOAD_R;dx++)
+      needed.add((pcx+dx)+','+(pcy+dy));
+
+  // Unload distant chunks
+  for(const [key,chunk] of G.chunkMap){
+    if(!needed.has(key) && chunk.group){ unloadChunk(chunk.cx,chunk.cy); }
+  }
+  // Load needed chunks
+  for(const key of needed){
+    const [cx,cy]=key.split(',').map(Number);
+    loadChunk(cx,cy);
+  }
+}
+
+function initLevel(idx){
+  // Tear down all loaded geometry
+  for(const [,chunk] of G.chunkMap){
+    if(chunk.group){ scene.remove(chunk.group); chunk.group.traverse(o=>{ if(o.geometry) o.geometry.dispose(); }); chunk.group=null; }
+  }
+  G.chunkMap.clear(); G.ceilLights=[]; G.safeCells=new Set();
+  G.pickups=[]; G.entities=[]; G.exit=null;
+
+  const L=LEVELS[idx];
+  G.worldSeed = Math.floor(Math.random()*0xffffff)+1;
   G.keysHave=0; G.keysNeed=L.keys;
 
-  const world = n*CS;
-
-  // floor + ceiling
-  const floorGeo = new THREE.PlaneGeometry(world,world);
-  TEX.carpet.repeat.set(n*1.5,n*1.5);
-  const floor = new THREE.Mesh(floorGeo, MAT.floor);
-  floor.rotation.x=-Math.PI/2; floor.position.set(world/2,0,world/2);
-  G.levelGroup.add(floor);
-
-  TEX.ceil.repeat.set(n,n);
-  const ceil = new THREE.Mesh(floorGeo.clone(), MAT.ceil);
-  ceil.rotation.x=Math.PI/2; ceil.position.set(world/2,WALL_H,world/2);
-  G.levelGroup.add(ceil);
-
-  // walls — instanced boxes for cells that touch open space
-  const wallCells=[];
-  for(let y=0;y<n;y++) for(let x=0;x<n;x++){
-    if (grid[y][x]!==1) continue;
-    let touches=false;
-    for(let dy=-1;dy<=1&&!touches;dy++)
-      for(let dx=-1;dx<=1&&!touches;dx++){
-        const nx=x+dx, ny=y+dy;
-        if (nx>=0&&ny>=0&&nx<n&&ny<n&&grid[ny][nx]===0) touches=true;
-      }
-    if (touches) wallCells.push([x,y]);
-  }
-  const boxGeo = new THREE.BoxGeometry(CS,WALL_H,CS);
-  const walls = new THREE.InstancedMesh(boxGeo, MAT.wall, wallCells.length);
-  const m4 = new THREE.Matrix4();
-  wallCells.forEach(([x,y],i)=>{
-    m4.makeTranslation((x+0.5)*CS, WALL_H/2, (y+0.5)*CS);
-    walls.setMatrixAt(i,m4);
-  });
-  walls.instanceMatrix.needsUpdate=true;
-  G.levelGroup.add(walls);
-
-  // fluorescent panels on open cells in a sparse pattern (some broken)
-  const open = walkableCells(grid);
-  const panelGeo = new THREE.PlaneGeometry(CS*0.42, CS*0.62);
-  const panelCells = open.filter(([x,y]) => (x%2===1 && y%2===1) && Math.random()>0.18);
-  const panels = new THREE.InstancedMesh(panelGeo, MAT.panel, panelCells.length);
-  panelCells.forEach(([x,y],i)=>{
-    m4.makeRotationX(Math.PI/2);
-    m4.setPosition((x+0.5)*CS, WALL_H-0.02, (y+0.5)*CS);
-    panels.setMatrixAt(i,m4);
-  });
-  panels.instanceMatrix.needsUpdate=true;
-  G.levelGroup.add(panels);
-  G.panelMat = MAT.panel;
-
-  // place actual PointLights at a sparse subset of panel cells (budget: 14)
-  // they are the sole ambient illumination; dark corridors between them are truly dark
-  G.ceilLights = [];
-  const litCells = panelCells.filter(()=>Math.random()<0.28).slice(0,14);
-  for (const [lx,ly] of litCells){
-    const pl = new THREE.PointLight(0xfff2c4, 1.0, CS*3.2, 1.8);
-    pl.position.set((lx+0.5)*CS, WALL_H-0.3, (ly+0.5)*CS);
-    G.levelGroup.add(pl);
-    G.ceilLights.push(pl);
-  }
-
-  // player spawn: first room center if possible, else first open cell
-  const spawnCell = rooms.length ? [rooms[0].x+1, rooms[0].y+1] : open[0];
-  G.pos.copy(cellCenter(spawnCell[0],spawnCell[1])); G.pos.y=EYE;
+  // Spawn at cell (GW, GW) in chunk (0,0) — this cell is ALWAYS open because
+  // genChunkGrid starts the backtracker at bt(GW, GW) which opens it first.
+  G.pos.set((GW+0.5)*CS, EYE, (GW+0.5)*CS);
   G.yaw=rand(0,Math.PI*2); G.pitch=0; G.vel.set(0,0,0);
 
-  // safe rooms: pick rooms away from spawn, tint them green
-  const candidates = rooms.slice(1).sort(()=>Math.random()-0.5);
-  let safeCount=0;
-  for (const r of candidates){
-    if (safeCount>=L.safeRooms) break;
-    safeCount++;
-    for(let y=r.y;y<r.y+r.h;y++) for(let x=r.x;x<r.x+r.w;x++)
-      if (grid[y][x]===0) G.safeCells.add(x+","+y);
-    const cx=(r.x+r.w/2)*CS, cz=(r.y+r.h/2)*CS;
-    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.18,10,8), MAT.safeLamp);
-    lamp.position.set(cx,WALL_H-0.45,cz);
-    G.levelGroup.add(lamp);
-    const gl = new THREE.PointLight(0x6dff8a, 1.1, CS*4, 1.5);
-    gl.position.set(cx,WALL_H-0.6,cz);
-    G.levelGroup.add(gl);
-  }
+  // Exit chunk: pick a random direction, 8-14 chunks away
+  const a=rand(0,Math.PI*2), d=randi(8,14);
+  G.exitChunk={cx:Math.round(Math.cos(a)*d), cy:Math.round(Math.sin(a)*d)};
 
-  // helper to place things far from the spawn
-  const far = d => { const f=farCells(open,spawnCell,d); return f.length?f:open; };
-
-  // exit door
-  const exitCell = pick(far(n*0.55));
-  const exitPos = cellCenter(exitCell[0],exitCell[1]);
-  const door = new THREE.Group();
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(1.7,2.6,0.28), MAT.exitFrame);
-  frame.position.y=1.3;
-  const glow = new THREE.Mesh(new THREE.PlaneGeometry(1.3,2.25), MAT.exitGlow);
-  glow.position.set(0,1.22,0.16);
-  const glow2 = glow.clone(); glow2.rotation.y=Math.PI; glow2.position.z=-0.16;
-  door.add(frame,glow,glow2);
-  const exl = new THREE.PointLight(0x66ff88, 1.4, CS*3.5, 1.6);
-  exl.position.y=1.6; door.add(exl);
-  door.position.copy(exitPos);
-  G.levelGroup.add(door);
-  G.exit = {pos:exitPos, mesh:door};
-
-  // keys — proper old-fashioned key: ring bow, shaft, two teeth
-  for(let i=0;i<L.keys;i++){
-    const c = pick(far(n*0.3));
-    const mesh = new THREE.Group();
-    const bow = new THREE.Mesh(new THREE.TorusGeometry(0.085,0.028,8,18), MAT.keym);
-    bow.position.y=0.19;
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022,0.022,0.3,8), MAT.keym);
-    shaft.position.y=-0.04;
-    const tooth1 = new THREE.Mesh(new THREE.BoxGeometry(0.085,0.035,0.035), MAT.keym);
-    tooth1.position.set(0.05,-0.18,0);
-    const tooth2 = tooth1.clone(); tooth2.position.set(0.045,-0.115,0);
-    tooth2.scale.x=0.75;
-    mesh.add(bow,shaft,tooth1,tooth2);
-    mesh.scale.setScalar(1.5);
-    const p = cellCenter(c[0],c[1]); p.y=1.15;
-    mesh.position.copy(p);
-    G.levelGroup.add(mesh);
-    G.pickups.push({type:"key", pos:p, mesh});
-  }
-  // batteries — labeled cell with copper top and contact nub
-  for(let i=0;i<L.batteries;i++){
-    const c = pick(far(4));
-    const mesh = new THREE.Group();
-    const cellBody = new THREE.Mesh(new THREE.CylinderGeometry(0.085,0.085,0.3,14), MAT.battery);
-    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.028,0.028,0.035,10), MAT.batteryTip);
-    tip.position.y=0.165;
-    mesh.add(cellBody,tip);
-    mesh.rotation.z=0.35; // lies at a casual tilt while it floats
-    const p = cellCenter(c[0],c[1]); p.y=0.9;
-    mesh.position.copy(p);
-    G.levelGroup.add(mesh);
-    G.pickups.push({type:"battery", pos:p, mesh});
-  }
-
-  // entities
-  for(let i=0;i<L.wanderers;i++) spawnWanderer(pick(far(n*0.25)));
-  for(let i=0;i<L.chasers;i++)   spawnChaser(pick(far(n*0.45)), L.chaserSpeed);
-
-  levelInfo.textContent = "LEVEL "+idx;
+  levelInfo.textContent="LEVEL "+idx;
   updateInventory();
+  // Initial chunk load
+  updateChunks();
 }
 
 /* ============================================================
    ENTITIES
 ============================================================ */
-function spawnWanderer(cell){
+function spawnWanderer(cell, chunkKey){
   // tall skeletal shadow-person: spindly limbs, long dangling arms, stretched skull
   const grp = new THREE.Group();
 
@@ -784,14 +912,14 @@ function spawnWanderer(cell){
 
   const p = cellCenter(cell[0],cell[1]);
   grp.position.copy(p);
-  G.levelGroup.add(grp);
+  scene.add(grp);
   G.entities.push({
     kind:"wanderer", mesh:grp, pos:grp.position,
-    target:null, speed:1.5, walkPhase:rand(0,Math.PI*2),
+    target:null, speed:1.5, walkPhase:rand(0,Math.PI*2), chunkKey:chunkKey||null,
   });
 }
 
-function spawnChaser(cell, speed){
+function spawnChaser(cell, speed, chunkKey){
   // spindly stilt-walker: bulbous head hanging on long gangly legs
   const grp = new THREE.Group();
   const body = new THREE.Group();
@@ -834,10 +962,10 @@ function spawnChaser(cell, speed){
   grp.add(body);
   const p = cellCenter(cell[0],cell[1]);
   grp.position.copy(p);
-  G.levelGroup.add(grp);
+  scene.add(grp);
   G.entities.push({
     kind:"chaser", mesh:grp, body, legs, pos:grp.position,
-    target:null, speed, baseSpeed:speed, losTimer:0, chasing:false,
+    target:null, speed, baseSpeed:speed, losTimer:0, chasing:false, chunkKey:chunkKey||null,
   });
 }
 
@@ -989,7 +1117,7 @@ function startGame(){
   Snd.init();
   G.levelIdx=0; G.sanity=100; G.battery=100; G.flashOn=true;
   G.dead=false; G.won=false; G.paused=false;
-  buildLevel(0);
+  initLevel(0);
   $("start").classList.add("hidden");
   $("gameover").classList.add("hidden");
   $("win").classList.add("hidden");
@@ -1006,7 +1134,7 @@ function nextLevel(){
   setTimeout(()=>flashEl.style.opacity=0,120);
   if (G.levelIdx>=LEVELS.length){ winGame(); return; }
   G.sanity=clamp(G.sanity+25,0,100);
-  buildLevel(G.levelIdx);
+  initLevel(G.levelIdx);
   showMsg("LEVEL "+G.levelIdx+" — DEEPER. FIND "+G.keysNeed+" KEYS.",4);
 }
 
@@ -1056,6 +1184,7 @@ function frame(now){
   if (!G.running || G.paused){ renderer.render(scene,camera); return; }
   G.time=now/1000;
   const L=LEVELS[G.levelIdx];
+  updateChunks();
 
   /* ----- movement ----- */
   const sprint = keys["ShiftLeft"]||keys["ShiftRight"];
@@ -1123,7 +1252,7 @@ function frame(now){
 
   /* ----- sanity ----- */
   const [pcx,pcy]=toCell(G.pos);
-  const inSafe = G.safeCells.has(pcx+","+pcy);
+  const inSafe = G.safeCells.has(pcx+','+pcy);
   safeInd.style.opacity = inSafe?1:0;
   if (inSafe){
     G.sanity=Math.min(100,G.sanity+dt*9);
@@ -1160,7 +1289,9 @@ function frame(now){
         G.battery=Math.min(100,G.battery+45); Snd.pickup();
         showMsg("BATTERY +45%");
       }
-      G.levelGroup.remove(it.mesh);
+      // mark as collected so it won't respawn if chunk reloads
+      if(it.itemRef) it.itemRef.collected=true;
+      const cgrp = it.mesh.parent; if(cgrp) cgrp.remove(it.mesh);
       G.pickups.splice(i,1);
     }
   }
