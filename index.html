@@ -482,15 +482,12 @@ addEventListener("resize",()=>{
   renderer.setSize(innerWidth,innerHeight);
 });
 
-// global lights
-const hemi = new THREE.HemisphereLight(0xfff0bb, 0x4a3f1c, 0.75); scene.add(hemi);
-const amb  = new THREE.AmbientLight(0x665a2a, 0.45); scene.add(amb);
+// global lights — kept very dim; real illumination comes from placed ceiling panels
+const hemi = new THREE.HemisphereLight(0xfff0bb, 0x2a2510, 0.06); scene.add(hemi);
+const amb  = new THREE.AmbientLight(0x3a3018, 0.07); scene.add(amb);
 
-// fluorescent glow that follows the player (fakes the nearest panel)
-const panelGlow = new THREE.PointLight(0xfff2c8, 0.9, 14, 1.6); scene.add(panelGlow);
-
-// flashlight
-const flashlight = new THREE.SpotLight(0xfff3d6, 0, 22, 0.46, 0.55, 1.2);
+// flashlight — now the primary light source; strong, tight cone
+const flashlight = new THREE.SpotLight(0xfff3d6, 0, 28, 0.40, 0.60, 1.1);
 const flashTarget = new THREE.Object3D();
 scene.add(flashlight); scene.add(flashTarget);
 flashlight.target = flashTarget;
@@ -644,6 +641,17 @@ function buildLevel(idx){
   G.levelGroup.add(panels);
   G.panelMat = MAT.panel;
 
+  // place actual PointLights at a sparse subset of panel cells (budget: 14)
+  // they are the sole ambient illumination; dark corridors between them are truly dark
+  G.ceilLights = [];
+  const litCells = panelCells.filter(()=>Math.random()<0.28).slice(0,14);
+  for (const [lx,ly] of litCells){
+    const pl = new THREE.PointLight(0xfff2c4, 1.0, CS*3.2, 1.8);
+    pl.position.set((lx+0.5)*CS, WALL_H-0.3, (ly+0.5)*CS);
+    G.levelGroup.add(pl);
+    G.ceilLights.push(pl);
+  }
+
   // player spawn: first room center if possible, else first open cell
   const spawnCell = rooms.length ? [rooms[0].x+1, rooms[0].y+1] : open[0];
   G.pos.copy(cellCenter(spawnCell[0],spawnCell[1])); G.pos.y=EYE;
@@ -731,21 +739,55 @@ function buildLevel(idx){
    ENTITIES
 ============================================================ */
 function spawnWanderer(cell){
+  // tall skeletal shadow-person: spindly limbs, long dangling arms, stretched skull
   const grp = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.22,0.3,2.5,8), MAT.wanderBody);
-  body.position.y=1.25;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.21,10,8), MAT.wanderBody);
-  head.position.y=2.62;
-  const e1 = new THREE.Mesh(new THREE.SphereGeometry(0.035,6,6), MAT.eye);
-  const e2 = e1.clone();
-  e1.position.set(-0.08,2.66,0.17); e2.position.set(0.08,2.66,0.17);
-  grp.add(body,head,e1,e2);
+
+  // pelvis anchor at y=1.0
+  const HIP = 1.0, SHOULDER = 2.6, NECK = 2.9, HEADTOP = 3.55;
+
+  // torso — very thin box
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.18,1.6,0.11), MAT.wanderBody);
+  torso.position.y = HIP + 0.8;
+
+  // elongated skull, squashed front-back so it reads as a face silhouette
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.19,10,8), MAT.wanderBody);
+  skull.scale.set(0.85,1.35,0.72); skull.position.y=NECK+0.26;
+
+  // faint white eye glints — only visible when your flashlight sweeps it
+  const eGeo = new THREE.SphereGeometry(0.025,5,5);
+  const eyeL = new THREE.Mesh(eGeo, MAT.eye), eyeR = new THREE.Mesh(eGeo, MAT.eye);
+  eyeL.position.set(-0.075, NECK+0.31, 0.14); eyeR.position.set(0.075, NECK+0.31, 0.14);
+
+  // upper arms — long thin cylinders, drooping down at ~30° outward
+  function makeLimb(rx,ry,rz,tx,ty,tz,len,thick){
+    const m=new THREE.Mesh(new THREE.CylinderGeometry(thick*0.6,thick,len,6), MAT.wanderBody);
+    m.rotation.set(rx,ry,rz); m.position.set(tx,ty,tz); return m;
+  }
+  // upper arms angle outward and forward
+  const uArmL = makeLimb(0,0, 0.55, -0.26,SHOULDER-0.4, 0.0, 1.1, 0.055);
+  const uArmR = makeLimb(0,0,-0.55,  0.26,SHOULDER-0.4, 0.0, 1.1, 0.055);
+  // forearms hang nearly straight down from the elbow
+  const fArmL = makeLimb(0,0, 0.12, -0.52,SHOULDER-1.3, 0.0, 1.2, 0.04);
+  const fArmR = makeLimb(0,0,-0.12,  0.52,SHOULDER-1.3, 0.0, 1.2, 0.04);
+  // hands (tiny sphere)
+  const handGeo = new THREE.SphereGeometry(0.055,5,5);
+  const hL=new THREE.Mesh(handGeo,MAT.wanderBody); hL.position.set(-0.56,SHOULDER-1.98,0);
+  const hR=new THREE.Mesh(handGeo,MAT.wanderBody); hR.position.set( 0.56,SHOULDER-1.98,0);
+
+  // legs — slightly splayed, very thin
+  const legL = makeLimb(0,0, 0.08, -0.085, HIP-0.5, 0, 1.05, 0.05);
+  const legR = makeLimb(0,0,-0.08,  0.085, HIP-0.5, 0, 1.05, 0.05);
+  const shinL= makeLimb(0,0, 0.04, -0.1,   HIP-1.5, 0, 0.95, 0.038);
+  const shinR= makeLimb(0,0,-0.04,  0.1,   HIP-1.5, 0, 0.95, 0.038);
+
+  grp.add(torso,skull,eyeL,eyeR,uArmL,uArmR,fArmL,fArmR,hL,hR,legL,legR,shinL,shinR);
+
   const p = cellCenter(cell[0],cell[1]);
   grp.position.copy(p);
   G.levelGroup.add(grp);
   G.entities.push({
     kind:"wanderer", mesh:grp, pos:grp.position,
-    target:null, speed:1.5,
+    target:null, speed:1.5, walkPhase:rand(0,Math.PI*2),
   });
 }
 
@@ -840,8 +882,12 @@ function updateEntities(dt){
         if (d<0.1){ e.target=null; }
         else { dir.normalize(); e.pos.addScaledVector(dir, Math.min(e.speed*dt,d)); }
       }
-      // face movement direction roughly toward player when close
-      if (dPlayer<6) e.mesh.lookAt(G.pos.x, e.mesh.position.y, G.pos.z);
+      // slow sway / idle breathing
+      e.walkPhase += dt * (e.target ? 3.5 : 0.8);
+      e.mesh.rotation.z = Math.sin(e.walkPhase*0.5) * 0.04;
+      // always face movement target; snap to player when very close
+      if (e.target) e.mesh.lookAt(e.target.x, e.mesh.position.y, e.target.z);
+      if (dPlayer<5) e.mesh.lookAt(G.pos.x, e.mesh.position.y, G.pos.z);
     }
 
     else if (e.kind==="chaser"){
@@ -1046,7 +1092,7 @@ function frame(now){
     if (G.battery===0){ G.flashOn=false; showMsg("FLASHLIGHT DEAD"); Snd.tone(300,0.3,0.2,"square",150); }
   }
   const fl = G.flashOn&&G.battery>0;
-  flashlight.intensity = fl ? 1.7*(0.92+Math.random()*0.08) : 0;
+  flashlight.intensity = fl ? 3.2*(0.94+Math.random()*0.06) : 0;
   flashlight.position.copy(camera.position);
   const lookDir = new THREE.Vector3(); camera.getWorldDirection(lookDir);
   flashTarget.position.copy(camera.position).addScaledVector(lookDir,6);
@@ -1064,10 +1110,10 @@ function frame(now){
   } else {
     G.flicker += (1-G.flicker)*Math.min(1,dt*8);
   }
-  hemi.intensity = 0.75*G.flicker;
-  panelGlow.intensity = 0.9*G.flicker;
-  panelGlow.position.set(G.pos.x, WALL_H-0.4, G.pos.z);
-  MAT.panel.color.setScalar(0.55+0.45*G.flicker);
+  hemi.intensity = 0.06*G.flicker;
+  const panelScale = 0.55+0.45*G.flicker;
+  MAT.panel.color.setScalar(panelScale);
+  if (G.ceilLights) for (const pl of G.ceilLights) pl.intensity = 1.0*G.flicker;
   if (Snd.humGain) Snd.humGain.gain.value = 0.035+0.03*G.flicker;
 
   /* ----- entities ----- */
